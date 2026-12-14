@@ -2317,6 +2317,8 @@ function TeamBoard() {
  const meKey = window.PS_SEAT || '', me = {id: meKey, name: (SEATS.find(s => s.key === meKey) || {}).name || ''};
  const isAdmin = me.name === ADMIN_NAME;
  const [asks, setAsks] = useState([]), [reports, setReports] = useState([]), [avatars, setAvatars] = useState({}), [meet, setMeet] = useState(null);
+ // 미팅 기록(12-14): mnotes 컬렉션(board 'C'). mnErr 'rules' = 규칙에서 막힘, 'error' = 그 밖의 오류.
+ const [mnotes, setMnotes] = useState([]), [mnErr, setMnErr] = useState('');
  teamAvatars.map = avatars;
  const [db, setDb] = useState(null), [items, setItems] = useState([]), [allComments, setComments] = useState([]), [loading, setLoading] = useState(true), [busy, setBusy] = useState(false);
  // 하루 합계(11-09, 최대 12h)를 어느 칸에서든 계산하려고 지금 업무 · 업무보고를 넣어 둔다.
@@ -2354,6 +2356,7 @@ function TeamBoard() {
    un.push(d.collection('items').onSnapshot(s => { const raw = s.docs.map(x => ({id: x.id, ...x.data()})); setItems(raw.filter(x => x.kind === 'task').map(normTeam)); setAsks(raw.filter(x => x.team_type === 'ask').map(normAsk)); setReports(raw.filter(x => x.team_type === 'report').map(normReport)); setMeet(raw.find(x => x.id === 'C-meet-lhs' && x.team_type === 'meeting') || null); setLoading(false); }, e => { console.error('team items', e); setLoading(false); toast.error(friendlyError(e)); }));
    un.push(d.collection('avatars').onSnapshot(s => { const m = {}; s.docs.forEach(x => { const v = x.data() || {}; if (v.name && v.url) m[v.name] = v.url; }); setAvatars(m); }, e => console.error('team avatars', e)));
    un.push(d.collection('comments').onSnapshot(s => setComments(s.docs.map(x => { const v = x.data() || {}; return {...normComment({id: x.id, ...v}), marks: normMarks(v.marks)}; })), e => console.error('team comments', e)));
+   un.push(d.collection('mnotes').onSnapshot(s => { setMnotes(s.docs.map(x => normNote({id: x.id, ...x.data()})).sort(noteOrder)); setMnErr(''); }, e => { console.warn('team mnotes', e && e.code); setMnErr(e && e.code === 'permission-denied' ? 'rules' : 'error'); }));
   })();
   return () => { dead = true; un.forEach(f => { try { f(); } catch {} }); };
  }, []);
@@ -2508,6 +2511,16 @@ function TeamBoard() {
   const title = String(m.title || '').trim().slice(0, 150); if (!title) return;
   await run(() => db.doc('items/' + m.id).update({title, start, end, updated_at: nowIso(), updated_by: me.id, updated_by_name: me.name, last_change: '디자인팀 보드에서 미팅 수정'}), '미팅을 고쳤어요.');
  }
+ // 미팅 기록 저장 · 지우기(12-14). 새 기록은 쓴 사람(by)을 남기고, 고치기 · 지우기는 쓴 사람과 이현성만(화면에서 단추를 가린다).
+ async function saveNote(d) {
+  const now = nowIso(), f = {day: d.day, title: d.title, body: d.body, updated_at: now, updated_by: me.id, updated_by_name: me.name};
+  if (d.id) { await run(() => db.doc('mnotes/' + d.id).update(f), '미팅 기록을 고쳤어요.'); return d.id; }
+  const id = 'C-mn-' + uuid();
+  await run(() => db.doc('mnotes/' + id).set({board: 'C', ...f, by: me.id, by_name: me.name, created_at: now}), '미팅 기록을 저장했어요.');
+  return id;
+ }
+ async function deleteNote(n) { if (!n || !n.id || !(isAdmin || n.by === me.id) || !confirm(`${mnDay(n.day)}${n.title ? ` ‘${n.title}’` : ''} 미팅 기록을 지울까요?`)) return false; await run(() => db.doc('mnotes/' + n.id).delete(), '미팅 기록을 지웠어요.'); return true; }
+ const notesKit = {list: mnotes, err: mnErr, onSave: saveNote, onDelete: deleteNote};
  async function removeMeeting(m) { if (!isAdmin || !m.id || !confirm(`‘${m.title}’ 미팅을 지울까요? A·B 보드 일정에서도 지워져요.`)) return; await run(() => db.doc('items/' + m.id).delete(), '미팅을 지웠어요.'); }
  async function editComment(c, body) { const t = String(body || '').trim(); if (!t) return; await run(() => db.doc('comments/' + c.id).update({body: t.slice(0, 3000), edited_at: nowIso()})); }
  async function deleteComment(c) { if (!confirm('댓글을 지울까요?')) return; await run(() => db.doc('comments/' + c.id).delete()); }
@@ -2596,7 +2609,7 @@ function TeamBoard() {
   <main class="board-main team-main" id="top">
    <div class="board-tabs"><${TabsList} class="top-tabs" label="디자인팀 보드 보기" value=${tab} onChange=${v => go(v)} tabs=${Object.entries(TEAM_TABS).map(([k, l]) => ({value: k, content: html`<${Fragment}>${k === 'done' && isAdmin ? '완료 KPI' : l}${k === 'orders' ? html`<span class="tab-count">${open.length}</span>` : k === 'issues' ? html`<span class=${cx('tab-count', (asksForMe.length + issues.length) && 'notification')} title="나에게 온 확인 요청 + 열린 특이사항">${asksForMe.length + issues.length}</span>` : k === 'report' ? html`<span class="tab-count">${shownReports.filter(r => r.day === today() && r.lines.length).length}</span>` : k === 'done' ? html`<span class="tab-count" title="이번 달 완료한 업무">${done.filter(x => doneMonth(x) === thisMonth()).length}</span>` : k === 'links' ? html`<span class="tab-count" title="모인 링크 수">${linkPool.length}</span>` : ''}<//>`}))} /></div>
    ${loading ? html`<div class="loading">${I('Loader2', 22, {class: 'spin'})}보드를 불러오고 있어요.</div>` : html`<div class="team-body">
-    ${tab === 'status' && html`<${TeamStatus} meet=${meet} onMeetAdd=${addMeeting} onMeetRemove=${removeMeeting} onMeetEdit=${editMeeting} stab=${stab} onStab=${pickStab} items=${open} doneItems=${done} kpi=${kpi} issues=${issues} onGo=${go} isAdmin=${isAdmin} onPatch=${patch} onImport=${() => setImportOpen(true)} onCreate=${d => run(() => create(d), '업무를 추가했어요.')} onReorder=${reorder} who=${who} onWho=${setWho} onChecklist=${checklistAct} onAvatar=${setAvatar} onSeen=${isAdmin ? markSeen : null} abTidy=${isAdmin && abRows && db ? html`<${AbTidy} rows=${abRows} db=${db} me=${me} />` : null} ...${common} />`}
+    ${tab === 'status' && html`<${TeamStatus} meet=${meet} onMeetAdd=${addMeeting} onMeetRemove=${removeMeeting} onMeetEdit=${editMeeting} stab=${stab} onStab=${pickStab} items=${open} doneItems=${done} kpi=${kpi} issues=${issues} onGo=${go} isAdmin=${isAdmin} onPatch=${patch} onImport=${() => setImportOpen(true)} onCreate=${d => run(() => create(d), '업무를 추가했어요.')} onReorder=${reorder} who=${who} onWho=${setWho} onChecklist=${checklistAct} onAvatar=${setAvatar} onSeen=${isAdmin ? markSeen : null} abTidy=${isAdmin && abRows && db ? html`<${AbTidy} rows=${abRows} db=${db} me=${me} />` : null} notes=${notesKit} ...${common} />`}
     ${tab === 'orders' && html`<${TeamOrders} items=${open} who=${who} onWho=${setWho} isAdmin=${isAdmin} onCreate=${d => run(() => create(d), '오더를 등록했어요.')} onImport=${() => setImportOpen(true)} onPatch=${patch} onChecklist=${checklistAct} ...${common} />`}
     ${tab === 'due' && html`<${TeamDue} items=${open} done=${done} ...${common} />`}
     ${tab === 'issues' && html`<${Fragment}><${TeamAsks} focus=${askFocus} asks=${asks} tasks=${open} comments=${comments} me=${me} busy=${busy} onCreate=${createAsk} onUpdate=${updateAsk} onDelete=${deleteAsk} onComment=${comment} onMark=${markComment} onEditComment=${editComment} onDeleteComment=${deleteComment} onOpenTask=${setSel} /><${TeamIssues} items=${issues} comments=${comments} all=${items} onPatch=${patch} ...${common} /><//>`}
@@ -2842,14 +2855,14 @@ function TeamNewAdds({items, busy, onOpen, onSeen}) {
  return html`<div class="tb-newadd">${I('Sparkles', 14)}<b>팀원이 새로 추가한 업무 ${fresh.length}</b><span class="tb-newadd-list">${fresh.slice(0, 3).map(x => html`<button type="button" key=${x.id} class="tb-newadd-chip" title=${`${x.author_name} 추가 · 열기`} onClick=${() => onOpen(x.id)}><i class="fresh-dot"></i>${x.author_name}<span>${x.title}</span></button>`)}${fresh.length > 3 ? html`<small>외 ${fresh.length - 3}건</small>` : ''}</span>${onSeen && html`<button type="button" class="text-button" disabled=${busy} onClick=${() => onSeen(fresh)}>모두 확인</button>`}</div>`;
 }
 
-function TeamStatus({meet = null, onMeetAdd, onMeetRemove, onMeetEdit, stab, onStab, items, doneItems = [], kpi, issues, cmap, onOpen, onGo, isAdmin, onPatch, onImport, onCreate, onReorder, who, onWho, onChecklist, onHandoff, busy, me, onAvatar, onSeen = null, abTidy = null}) {
+function TeamStatus({meet = null, onMeetAdd, onMeetRemove, onMeetEdit, stab, onStab, items, doneItems = [], kpi, issues, cmap, onOpen, onGo, isAdmin, onPatch, onImport, onCreate, onReorder, who, onWho, onChecklist, onHandoff, busy, me, onAvatar, onSeen = null, abTidy = null, notes = null}) {
  const [view, setViewState] = useState(() => { try { return localStorage.getItem('ps.teamView') === 'timeline' ? 'timeline' : 'list'; } catch { return 'list'; } });
  const setView = v => { setViewState(v); try { localStorage.setItem('ps.teamView', v); } catch {} };
  const people = [...SEATS.map(s => ({key: s.key, name: s.name, list: items.filter(x => teamHas(x, s.name))}))];
  const tiles = [['진행 중', kpi.doing, () => onGo('status', 'all'), ''], ['오늘·내일 마감', kpi.soon, () => onGo('due'), kpi.soon ? 'warn' : ''], ['지난 마감', kpi.late, () => onGo('due'), kpi.late ? 'alert' : ''], ['특이사항', kpi.issue, () => onGo('issues'), kpi.issue ? 'alert' : ''], ['미배정', kpi.none, () => onGo('status', 'none'), kpi.none ? 'warn' : '']];
  return html`<section class="tb-status">
   ${issues.length > 0 && html`<div class="tb-alert">${I('AlertCircle', 16)}<strong>특이사항 ${issues.length}</strong><span>${issues[0].title} · ${TEAM_ISSUES[issues[0].issue]}${issues[0].issue_note ? ` · ${issues[0].issue_note}` : ''}</span><button type="button" class="text-button" onClick=${() => onGo('issues')}>모두 보기${I('ChevronRight', 13)}</button></div>`}
-  <div class=${cx('tb-split', view === 'timeline' && 'tl-on')}><div class="tb-left"><${TeamMeetings} doc=${meet} isAdmin=${isAdmin} busy=${busy} onAdd=${onMeetAdd} onRemove=${onMeetRemove} onEdit=${onMeetEdit} />${abTidy}<${TeamAssignList} view=${view} onView=${setView} stab=${stab} onStab=${onStab} items=${items} doneItems=${doneItems} cmap=${cmap} onOpen=${onOpen} isAdmin=${isAdmin} onPatch=${onPatch} onImport=${onImport} onCreate=${onCreate} onReorder=${onReorder} filter=${who} onFilter=${onWho} onChecklist=${onChecklist} onHandoff=${onHandoff} onSeen=${onSeen} busy=${busy} /></div>
+  <div class=${cx('tb-split', view === 'timeline' && 'tl-on')}><div class="tb-left"><${TeamMeetings} doc=${meet} isAdmin=${isAdmin} busy=${busy} onAdd=${onMeetAdd} onRemove=${onMeetRemove} onEdit=${onMeetEdit} />${abTidy}<${TeamAssignList} view=${view} onView=${setView} stab=${stab} onStab=${onStab} items=${items} doneItems=${doneItems} cmap=${cmap} onOpen=${onOpen} isAdmin=${isAdmin} onPatch=${onPatch} onImport=${onImport} onCreate=${onCreate} onReorder=${onReorder} filter=${who} onFilter=${onWho} onChecklist=${onChecklist} onHandoff=${onHandoff} onSeen=${onSeen} busy=${busy} notes=${notes} me=${me} /></div>
   <div class="tb-people">${people.map(p => { const doing = p.list.filter(x => x.status === 'doing').sort(teamOrder), wait = p.list.filter(x => x.status !== 'doing').sort(teamOrder), late = p.list.filter(teamDelayed).length, avg = p.list.length ? Math.round(p.list.reduce((a, x) => a + (x.progress || 0), 0) / p.list.length) : 0; return html`<article class="tb-person" key=${p.key}>
    <div class="tb-person-head">${p.key === 'none' ? html`<span class="avatar ghost">?</span>` : html`<${Av} name=${p.name} editable=${me && (p.name === me.name || me.name === ADMIN_NAME)} busy=${busy} onPick=${f => onAvatar(f, p.name)} />`}<div><strong>${p.name}<${RoleTag} name=${p.name} /></strong><small>진행 ${doing.length} · 대기 ${wait.length}${late ? html` · <b class="late">지연 ${late}</b>` : ''} · 평균 ${avg}%</small></div><button type="button" class="text-button" onClick=${() => onGo('status', p.key === 'none' ? 'none' : p.name)}>목록${I('ChevronRight', 13)}</button></div>
    <div class="tb-sub"><span>지금 하는 일</span></div>${doing.length ? doing.map(x => html`<${TeamMini} key=${x.id} x=${x} cmap=${cmap} onOpen=${onOpen} showWho=${false} self=${p.name} />`) : html`<p class="tb-none">진행 중인 업무가 없어요.</p>`}
@@ -2918,8 +2931,17 @@ function TeamMeetings({doc, isAdmin = false, busy = false, onAdd, onRemove, onEd
 }
 
 // 팀 현황의 전체 업무 리스트: 불러온·등록한 업무를 쭉 보고 줄마다 바로 담당을 정한다.
-function TeamAssignList({view = 'list', onView, stab, onStab: pickStab, items, doneItems = [], cmap, onOpen, isAdmin, onPatch, onImport, onCreate, onReorder, filter, onFilter: setFilter, onChecklist, onHandoff, onSeen = null, busy}) {
+function TeamAssignList({view = 'list', onView, stab, onStab: pickStab, items, doneItems = [], cmap, onOpen, isAdmin, onPatch, onImport, onCreate, onReorder, filter, onFilter: setFilter, onChecklist, onHandoff, onSeen = null, busy, notes = null, me = null}) {
  const [checksOpen, setChecksOpen] = useState({}), [doneMore, setDoneMore] = useState(30);
+ // 미팅 기록 탭(12-14): pane = 'list' | 'notes'(새로 열면 늘 업무 리스트), mnEdit = 쓰는 중인 글(탭을 오가도 남게 여기서 든다).
+ // 파란 점 = 내가 미팅 기록 탭을 마지막으로 본 뒤 다른 사람이 쓰거나 고친 기록이 있음(이 기기 기준, ps.mnSeen.자리).
+ const [pane, setPane] = useState('list'), [mnEdit, setMnEdit] = useState(null);
+ const mnSeat0 = me ? me.id : '', mnList = notes ? notes.list : [];
+ const mnSeen0 = useRef(null); if (mnSeen0.current === null) { let v = ''; try { v = localStorage.getItem('ps.mnSeen.' + mnSeat0) || ''; } catch {} mnSeen0.current = v; }
+ const [mnSeen, setMnSeen] = useState(mnSeen0.current);
+ const mnFresh = since => n => mnStamp(n) > since && (n.updated_by || n.by) !== mnSeat0;
+ const mnNew = pane !== 'notes' && mnList.some(mnFresh(mnSeen));
+ useEffect(() => { if (pane !== 'notes' || !notes) return; const t = [nowIso(), ...mnList.map(mnStamp)].sort().pop(); if (t > mnSeen) { setMnSeen(t); try { localStorage.setItem('ps.mnSeen.' + mnSeat0, t); } catch {} } }, [pane, mnList]);
  useFreshTick(items);
  const [title, setTitle] = useState(''), [assignee, setAssignee] = useState(null), [dueMode, setDueMode] = useState('none'), [dueDate, setDueDate] = useState(''), [priority, setPriority] = useState('share');
  const pick = assignee !== null ? assignee : filter !== 'all' && filter !== 'none' ? filter : '';
@@ -2942,8 +2964,8 @@ function TeamAssignList({view = 'list', onView, stab, onStab: pickStab, items, d
  async function toSub(x, t) { try { await onChecklist(x, {type: 'add', texts: [t.slice(0, 200)]}); setTitle(''); setChecksOpen(o => ({...o, [x.id]: true})); toast.success(`‘${x.title}’의 세부 업무로 넣었어요.`); } catch {} }
  async function add(e) { e.preventDefault(); const t = title.trim(); if (!t || busy) return; const tmr = stab === 'tomorrow'; try { await onCreate({title: t.slice(0, 150), assignee: pick, due: dueOf(), priority, ...(tmr ? {start_on: t1} : {})}); setTitle(''); if (!tmr && stab !== 'todo' && stab !== 'all') pickStab('todo'); } catch {} }
  return html`<section class="tb-assign">
-  <div class="tb-assign-head"><div><strong>업무 리스트</strong></div><div class="tb-head-right">${onView && html`<div class="tb-view" role="group" aria-label="보기 방식">${[['list', 'List', '리스트'], ['timeline', 'ChartGantt', '타임라인']].map(([v, ic, l]) => html`<button type="button" key=${v} class=${cx(view === v && 'on')} aria-pressed=${view === v} aria-label=${l} title=${l} onClick=${() => onView(v)}>${I(ic, 16)}</button>`)}</div>`}${isAdmin && html`<button type="button" class="tb-import-btn" onClick=${onImport}>${I('Download', 15)}A 보드에서 불러오기</button>`}</div></div>
-  <div class="tb-assign-tools"><div class="dv-who" role="group" aria-label="담당 필터">${filters.map(([v, l, n]) => html`<button type="button" key=${v} class="chip" aria-pressed=${filter === v} onClick=${() => setFilter(v)}>${l}<span>${n}</span></button>`)}</div>
+  <div class="tb-assign-head">${notes ? html`<div class="mn-tabs" role="tablist" aria-label="업무 리스트 · 미팅 기록">${[['list', '업무 리스트'], ['notes', '미팅 기록']].map(([k, l]) => html`<button type="button" role="tab" key=${k} class=${cx('mn-tab', pane === k && 'on')} aria-selected=${pane === k} onClick=${() => { if (pane === 'notes' && k !== 'notes') mnSeen0.current = mnSeen; setPane(k); }}>${l}${k === 'notes' && mnNew && html`<i class="mn-new" title="새 미팅 기록이 있어요"></i>`}</button>`)}</div>` : html`<div><strong>업무 리스트</strong></div>`}<div class="tb-head-right">${pane === 'notes' ? (!mnEdit && mnList.length > 0 && html`<button type="button" class="tb-import-btn" onClick=${() => setMnEdit(mnOpenDraft(mnSeat0, null))}>${I('Plus', 15)}미팅 기록 쓰기</button>`) : html`<${Fragment}>${onView && html`<div class="tb-view" role="group" aria-label="보기 방식">${[['list', 'List', '리스트'], ['timeline', 'ChartGantt', '타임라인']].map(([v, ic, l]) => html`<button type="button" key=${v} class=${cx(view === v && 'on')} aria-pressed=${view === v} aria-label=${l} title=${l} onClick=${() => onView(v)}>${I(ic, 16)}</button>`)}</div>`}${isAdmin && html`<button type="button" class="tb-import-btn" onClick=${onImport}>${I('Download', 15)}A 보드에서 불러오기</button>`}<//>`}</div></div>
+  ${pane === 'notes' ? html`<${TeamNotes} kit=${notes} tasks=${items} onOpen=${onOpen} me=${me} isAdmin=${isAdmin} busy=${busy} edit=${mnEdit} onEdit=${setMnEdit} fresh=${mnFresh(mnSeen0.current)} />` : html`<${Fragment}><div class="tb-assign-tools"><div class="dv-who" role="group" aria-label="담당 필터">${filters.map(([v, l, n]) => html`<button type="button" key=${v} class="chip" aria-pressed=${filter === v} onClick=${() => setFilter(v)}>${l}<span>${n}</span></button>`)}</div>
    ${view !== 'timeline' && html`<form class="tb-assign-add" onSubmit=${add}>${I('Plus', 15)}<input aria-label="업무 추가" maxLength="150" placeholder=${stab === 'tomorrow' ? (pick ? `${teamWho(pick)}에게 줄 내일 업무 한 줄 추가 후 Enter` : '내일 할 업무 한 줄 추가 후 Enter') : pick ? `${teamWho(pick)}에게 줄 업무 한 줄 추가 후 Enter` : '업무 한 줄 추가 후 Enter (담당은 줄에서 바로 정하기)'} value=${title} onInput=${e => setTitle(e.target.value)} /><button class="tb-assign-go" disabled=${!title.trim() || busy} aria-label="추가">${I('ArrowRight', 15)}</button></form>`}
   </div>
   ${view !== 'timeline' && html`<${TeamSimilar} text=${title} items=${items} busy=${busy} onPick=${toSub} />`}
@@ -2955,8 +2977,258 @@ function TeamAssignList({view = 'list', onView, stab, onStab: pickStab, items, d
    <div class="tb-arow-main"><button type="button" class="tb-arow-title" onClick=${() => onOpen(x.id)}><strong>${isAdmin && teamIsNew(x) ? html`<i class="fresh-dot" title=${`${x.author_name}님이 새로 추가`}></i>` : ''}${x.title}</strong><${TeamRoundTag} x=${x} />${teamFresh(x) && html`<${TeamNewTag} x=${x} />`}${isAdmin && teamDueNew(x) && html`<${TeamDueTag} x=${x} />`}${isAdmin && teamRoundNew(x) && html`<${TeamRoundNewTag} x=${x} />`}${teamDelayed(x) && html`<${TeamLateTag} x=${x} />`}</button><span class="tb-arow-meta"><${TeamStatusPick} x=${x} busy=${busy} onPatch=${onPatch} />${x.src_board && !cOnly() && html`<span class="tag tb-src">${x.src_board}${x.topic_label ? ` · ${x.topic_label}` : ''}</span>`}${x.priority !== 'share' && html`<span class=${'tag priority-tag ' + x.priority}>${taskPriorities[x.priority]}</span>`}${x.issue && html`<span class=${'tag tb-issue ' + x.issue}>${TEAM_ISSUES[x.issue]}</span>`}${(t => t && html`<small>${t}</small>`)([teamByMember(x) ? `${x.author_name} 추가` : '', x.status === 'done' && doneAt(x) ? `${teamDay(inSeoul(doneAt(x)))} 완료` : '', teamStartLabel(x), x.progress ? `${x.progress}%` : '', cmap[x.id] ? `댓글 ${cmap[x.id]}` : ''].filter(Boolean).join(' · '))}<button type="button" class=${cx('tb-check-chip', checksOpen[x.id] && 'on', !st.total && 'empty')} aria-expanded=${!!checksOpen[x.id]} onClick=${() => setChecksOpen(o => ({...o, [x.id]: !o[x.id]}))}>${I('ListChecks', 12)}${st.total ? `세부 ${st.done}/${st.total}` : '세부 업무'}${I(checksOpen[x.id] ? 'ChevronUp' : 'ChevronDown', 12)}</button><${TeamMeetChip} x=${x} busy=${busy} onPatch=${onPatch} /></span></div>
    <div class="tb-assign-btns" role="group" aria-label="담당 정하기">${[...names.map(n => [n, n])].map(([v, l]) => html`<button type="button" key=${v} class=${cx('tb-abtn', teamOn(x.assignee, v) && 'on')} aria-pressed=${teamOn(x.assignee, v)} disabled=${busy} title=${teamOn(x.assignee, v) ? '한 번 더 누르면 빼기' : v === '모두' ? '셋 다 배정' : `${l} 추가 (여러 명 선택 가능)`} onClick=${() => assign(x, v)}>${l}</button>`)}</div>
    ${checksOpen[x.id] && html`<div class="tb-arow-checks"><${Checklist} item=${x} editable=${true} busy=${busy} onAct=${onChecklist} compact=${true} /></div>`}
-  </div>`; })}${stab === 'done' && list.length > doneMore ? html`<button type="button" class="dv-more tb-done-more" onClick=${() => setDoneMore(m => m + 30)}>이전 완료 더 보기 (${list.length - doneMore}건)</button>` : ''}</div><//>`}
+  </div>`; })}${stab === 'done' && list.length > doneMore ? html`<button type="button" class="dv-more tb-done-more" onClick=${() => setDoneMore(m => m + 30)}>이전 완료 더 보기 (${list.length - doneMore}건)</button>` : ''}</div><//>`}<//>`}
  </section>`;
+}
+
+// ───────── 미팅 기록(12-14) ─────────
+// 사용자 '업무 리스트 옆에 미팅 기록 탭 · 메모처럼 적은 걸 잘 볼 수 있게 정리': 메모하던 표기 그대로 적으면
+//   - 항목(• ○ ㅇ * 1. 도) / 들여쓰기 = 아래 항목 / -> 할 일(→ => —> 도) / —— = 구분선 / 글머리 없는 줄(이름 · 제목) 바로 아래 줄 = 그 묶음
+// 프로젝트 카드 · 순서 · 사람별 할 일로 나눠 보여 준다. 글은 원문 그대로 저장하고 보여 줄 때만 풀어 읽는다(읽는 규칙을 바꿔도 예전 기록이 그대로 남게).
+// 저장: mnotes 컬렉션(board 'C') — 규칙의 일반 줄(match /{col}/{id})에 따라 디자인팀 셋만 읽고 쓴다. A·B 사람은 못 읽는다(cView는 items · comments · avatars만).
+const MN_MAX = 12000, MN_TITLE_MAX = 60, MN_STRIP = 8;
+const MN_HR_RE = /^\s*(?:[-—–─━ㅡ_=~*]\s*){2,}$|^\s*[—─━]\s*$/;
+const MN_ARROW_RE = /^(?:-{1,2}>|[—–]>|=>|[→⇒➜➔➡▶▷]|>(?=\s))\s*/;
+const MN_SUB_RE = /^[ㄴ└↳]\s+/;
+const MN_NUM_RE = /^(\d{1,2})[.)]\s+/;
+const MN_DOT_RE = /^(?:[-–](?:\s+|$|(?=[^\s\d>\-–]))|[•∙◦▪▫‣·○●◎■□◆◇]\s*|[*ㅇ]\s+)/;
+const MN_HEAD_RE = /^#{1,4}\s+/;
+// 같은 들여쓰기에서 아래로 들어가는 순서: 글머리 없는 줄 → 글머리(- · 1.) → 화살표(-> · ㄴ).
+const MN_RANK = {text: 0, num: 1, dot: 1, sub: 2, arrow: 2};
+function mnLines(body) {
+ return String(body || '').replace(/\r\n?/g, '\n').split('\n').map(raw => {
+  if (!raw.trim()) return {t: 'blank'};
+  if (MN_HR_RE.test(raw)) return {t: 'hr'};
+  let ind = 0; for (const ch of raw) { if (ch === '\t') ind += 4; else if (ch === ' ' || ch === '\u00a0') ind += 1; else if (ch === '\u3000') ind += 2; else break; }
+  const s = raw.trim(); let m;
+  if ((m = s.match(MN_ARROW_RE))) return {t: 'item', ind, mk: 'arrow', text: s.slice(m[0].length).trim()};
+  if ((m = s.match(MN_SUB_RE))) return {t: 'item', ind, mk: 'sub', text: s.slice(m[0].length).trim()};
+  if ((m = s.match(MN_NUM_RE))) return {t: 'item', ind, mk: 'num', n: m[1], text: s.slice(m[0].length).trim()};
+  if ((m = s.match(MN_DOT_RE))) return {t: 'item', ind, mk: 'dot', text: s.slice(m[0].length).trim()};
+  if ((m = s.match(MN_HEAD_RE))) return {t: 'item', ind, mk: 'text', text: s.slice(m[0].length).trim()};
+  return {t: 'item', ind, mk: 'text', text: s};
+ });
+}
+// 구분선으로 나눈 구역마다 나무로 만든다. 더 들여쓴 줄은 바로 위 줄의 아래, 같은 들여쓰기면 MN_RANK 순서로 아래.
+// 빈 줄을 띄우면 같은 들여쓰기의 묶음은 끊긴다(이미 같은 표기의 줄을 받고 있던 묶음은 이어 준다 — 사람 아래 -> 줄 사이를 띄운 경우).
+function mnTree(body) {
+ const secs = [[]]; let stack = [], gap = false;
+ for (const l of mnLines(body)) {
+  if (l.t === 'blank') { gap = true; continue; }
+  if (l.t === 'hr') { if (secs[secs.length - 1].length) secs.push([]); stack = []; gap = false; continue; }
+  if (!l.text) continue;
+  const node = {mk: l.mk, n: l.n || '', text: l.text, ind: l.ind, kids: []};
+  while (stack.length) {
+   const top = stack[stack.length - 1], last = top.kids[top.kids.length - 1];
+   if (l.ind > top.ind) break;
+   if (l.ind === top.ind && MN_RANK[l.mk] > MN_RANK[top.mk] && (!gap || (last && last.ind === l.ind && last.mk === l.mk))) break;
+   stack.pop();
+  }
+  (stack.length ? stack[stack.length - 1].kids : secs[secs.length - 1]).push(node);
+  stack.push(node); gap = false;
+ }
+ return secs.filter(s => s.length);
+}
+// 묶음 제목이 팀 사람인지: '승연팀장' · '은지' · '강승연 팀장' → 자리 이름(사진 · 이름 색에 쓴다). 아니면 ''.
+const MN_ROLE_RE = /^(?:팀장|파트장|실장|부대표|대표|이사|매니저|디자이너|선임|책임|프로|님|씨|쌤)*$/;
+function mnSeat(title) {
+ const t = String(title || '').replace(/[\s:：]+/g, ''); if (!t || t.length > 12) return '';
+ const names = teamNames();
+ for (const n of names) for (const base of [n, n.slice(1)]) if (base.length >= 2 && t.startsWith(base) && MN_ROLE_RE.test(t.slice(base.length))) return n;
+ for (const n of names) { const r = TEAM_ROLES[n]; if (r && (t === r || t === r + '님')) return n; }
+ return '';
+}
+// 맨 위 묶음을 보여 줄 모양으로 나눈다: cards(프로젝트 카드) · people(사람별 할 일) · steps(순서) · head(큰 제목 + 그 아래 묶음) · list(낱줄) · text(문장).
+// hasSeat = 이 기록에 팀 사람 묶음이 있음 → 같은 모양(글머리 없는 짧은 제목 + -> 줄만)의 다른 이름('연주')도 사람으로 본다.
+const MN_ORDER_RE = /순서|우선\s?순위|순위|로드맵|단계|스텝|step/i;
+function mnBlocks(roots, hasSeat) {
+ const out = [];
+ const push = (type, node) => { const p = out[out.length - 1]; if (p && p.type === type && type !== 'steps' && type !== 'head') p.nodes.push(node); else out.push({type, nodes: [node]}); };
+ for (const r of roots) {
+  if (!r.kids.length) { push(r.mk === 'text' ? 'text' : 'list', r); continue; }
+  const arrows = r.kids.every(k => k.mk === 'arrow');
+  if (mnSeat(r.text) || (hasSeat && r.mk === 'text' && arrows && r.text.replace(/\s/g, '').length <= 8)) push('people', r);
+  // 글머리 줄 바로 아래(같은 들여쓰기)에 -> · ㄴ 만 붙은 것은 묶음이 아니라 그 줄의 덧붙임 → 낱줄 목록에 그대로 둔다(들여써야 카드).
+  else if (r.mk !== 'text' && r.kids.every(k => k.ind === r.ind)) push('list', r);
+  else if (MN_ORDER_RE.test(r.text) || r.kids.every(k => k.mk === 'num')) push('steps', r);
+  else if (r.mk === 'text' && !arrows && r.kids.some(k => k.kids.length)) push('head', r);
+  else push('cards', r);
+ }
+ return out;
+}
+// 카드 제목과 이름이 겹치는 남은 업무(제목의 낱말이 모두 업무 제목에 들어 있을 때) → 카드 아래에서 바로 열 수 있게.
+const mnNorm = s => String(s || '').toLowerCase().replace(/[^0-9a-z가-힣]+/g, '');
+function mnTasks(title, tasks) {
+ const toks = String(title || '').toLowerCase().split(/[^0-9a-z가-힣]+/).filter(t => t.length >= 2);
+ if (!toks.length) return [];
+ return (tasks || []).filter(x => { const k = mnNorm(x.title); return toks.every(t => k.includes(t)); });
+}
+// 줄 안 꾸밈: [태그] · "인용" · -> (→) · // · 70% · 상태 말(… 필요 = 할 일, …중 = 하는 중, 완료). 색은 글자색만(바탕 없음).
+// 1 = 그대로 둘 말(불필요 · 미완료), 2 = 태그, 3 = 인용, 4 = 화살표, 5 = //, 6 = %, 7 = 필요, 8 = …중, 9 = 완료. (옛 사파리도 읽게 뒤보기(lookbehind)는 쓰지 않는다.)
+const MN_INLINE_RE = /(불필요[가-힣]*|미완료[가-힣]*)|\[([^\[\]\n]{1,24})\]|("[^"\n]{1,80}"|“[^”\n]{1,80}”)|(\s*(?:-{1,2}>|[—–]>|=>|[→⇒➜➔➡])\s*)|(\s*\/\/\s*)|(\d{1,3}(?:\.\d+)?\s?%)|((?:[가-힣A-Za-z0-9]{1,12} )?필요(?:함|해요|합니다)?(?![가-힣])(?!\s?없)(?!\s?시(?![가-힣])))|((?:진행|반영|작업|수정|검토|확인|제작|개발|조정|논의|협의|대기|고민|준비|정리)\s?중(?![가-힣]))|(완료(?:함|됨|했음|했어요|했습니다)?(?![가-힣])(?!\s*(?:목표|예정|전|후|까지|시|하면|되면|해야|필요|요청|기준)))/g;
+function mnInline(text) {
+ const out = []; let k = 0;
+ String(text || '').split(TEAM_URL_RE).forEach((part, i) => {
+  if (i % 2) { out.push(html`<a key=${'u' + k++} href=${safeLink(part)} target="_blank" rel="noreferrer">${part}</a>`); return; }
+  let last = 0, m; MN_INLINE_RE.lastIndex = 0;
+  while ((m = MN_INLINE_RE.exec(part))) {
+   if (!m[0]) { MN_INLINE_RE.lastIndex++; continue; }
+   if (m.index > last) out.push(part.slice(last, m.index));
+   last = m.index + m[0].length;
+   if (m[1]) out.push(m[1]);
+   else if (m[2] !== undefined) out.push(m[2].trim() ? html`<span key=${'t' + k++} class="mn-tag">${m[2].trim()}</span>` : m[0]);
+   else if (m[3]) out.push(html`<span key=${'q' + k++} class="mn-q">${m[3]}</span>`);
+   else if (m[4]) out.push(html`<span key=${'a' + k++} class="mn-arr">→</span>`);
+   else if (m[5]) out.push(html`<span key=${'s' + k++} class="mn-sl">//</span>`);
+   else if (m[6]) out.push(html`<b key=${'p' + k++} class="mn-pct">${m[6].replace(/\s/g, '')}</b>`);
+   else if (m[7]) out.push(html`<span key=${'n' + k++} class="mn-st need">${m[7]}</span>`);
+   else if (m[8]) out.push(html`<span key=${'d' + k++} class="mn-st doing">${m[8]}</span>`);
+   else if (m[9]) out.push(html`<span key=${'c' + k++} class="mn-st done">${m[9]}</span>`);
+  }
+  if (last < part.length) out.push(part.slice(last));
+ });
+ return out;
+}
+function MnItems({nodes, sub = false, cls = ''}) {
+ return html`<ul class=${cx('mn-items', sub && 'sub', cls)}>${nodes.map((n, i) => html`<li key=${i} class=${'mk-' + n.mk}>${n.mk === 'arrow' ? html`<span class="mn-mk" aria-hidden="true">${I('ArrowRight', 13)}</span>` : n.mk === 'sub' ? html`<span class="mn-mk" aria-hidden="true">${I('CornerDownRight', 12)}</span>` : n.mk === 'num' ? html`<span class="mn-mk num">${n.n}.</span>` : n.mk === 'dot' ? html`<span class="mn-mk" aria-hidden="true"><i></i></span>` : null}<div class="mn-it"><span class="mn-tx">${mnInline(n.text)}</span>${n.kids.length > 0 && html`<${MnItems} nodes=${n.kids} sub=${true} />`}</div></li>`)}</ul>`;
+}
+function MnCard({node, tasks, onOpen, linkOff}) {
+ const links = mnTasks(node.text, tasks);
+ return html`<article class="mn-card"><header class="mn-card-h"><strong>${mnInline(node.text)}</strong></header><${MnItems} nodes=${node.kids} />${links.length > 0 && html`<footer class="mn-links">${links.slice(0, 2).map(x => linkOff || !onOpen ? html`<span key=${x.id} class="mn-link">${I('ArrowUpRight', 12)}<span>${x.title}</span></span>` : html`<button type="button" key=${x.id} class="mn-link" title="이 업무 열기" onClick=${() => onOpen(x.id)}>${I('ArrowUpRight', 12)}<span>${x.title}</span></button>`)}${links.length > 2 && html`<small>외 ${links.length - 2}건</small>`}</footer>`}</article>`;
+}
+function MnBlocks({roots, hasSeat, tasks, onOpen, linkOff}) {
+ const blocks = mnBlocks(roots, hasSeat);
+ return blocks.map((b, i) => {
+  if (b.type === 'cards') return html`<div class="mn-grid" key=${i}>${b.nodes.map((r, j) => html`<${MnCard} key=${j} node=${r} tasks=${tasks} onOpen=${onOpen} linkOff=${linkOff} />`)}</div>`;
+  if (b.type === 'people') return html`<div class="mn-people" key=${i}>${b.nodes.map((r, j) => { const seat = mnSeat(r.text); return html`<div class="mn-prow" key=${j}><div class="mn-pwho">${seat ? html`<${Av} name=${seat} mini=${true} />` : html`<span class="avatar mini mn-anon">${r.text.trim().slice(0, 1)}</span>`}<strong>${r.text}</strong></div><${MnItems} nodes=${r.kids} /></div>`; })}</div>`;
+  if (b.type === 'steps') { const r = b.nodes[0]; return html`<div class=${cx('mn-steps', r.kids.some(k => k.kids.length > 0) && 'col')} key=${i}><strong class="mn-steps-t">${r.text}</strong><ol>${r.kids.map((k, j) => html`<li key=${j}><b>${k.mk === 'num' ? k.n : j + 1}</b><div class="mn-it"><span class="mn-tx">${mnInline(k.text)}</span>${k.kids.length > 0 && html`<${MnItems} nodes=${k.kids} sub=${true} />`}</div></li>`)}</ol></div>`; }
+  if (b.type === 'head') { const r = b.nodes[0]; return html`<section class="mn-sec" key=${i}><h4 class="mn-h">${mnInline(r.text)}</h4><${MnBlocks} roots=${r.kids} hasSeat=${hasSeat} tasks=${tasks} onOpen=${onOpen} linkOff=${linkOff} /></section>`; }
+  if (b.type === 'list') return html`<${MnItems} key=${i} nodes=${b.nodes} cls="loose" />`;
+  // 글머리 없는 짧은 줄은 제목처럼 굵게(뒤에 내용이 이어질 때만 — 구역의 맨 끝 줄 · 마침표로 끝나는 문장은 그대로).
+  return html`<div class="mn-ps" key=${i}>${b.nodes.map((r, j) => html`<p key=${j} class=${cx('mn-p', r.text.length <= 24 && !/[.!?]$/.test(r.text) && !(i === blocks.length - 1 && j === b.nodes.length - 1) && 'short')}>${mnInline(r.text)}</p>`)}</div>`;
+ });
+}
+function MnBody({body, tasks = [], onOpen = null, linkOff = false}) {
+ const secs = useMemo(() => mnTree(body), [body]);
+ const hasSeat = secs.some(s => s.some(r => r.kids.length > 0 && !!mnSeat(r.text)));
+ return html`<div class="mn-body">${secs.map((roots, si) => html`<${Fragment} key=${si}>${si > 0 && html`<hr class="mn-hr" />`}<${MnBlocks} roots=${roots} hasSeat=${hasSeat} tasks=${tasks} onOpen=${onOpen} linkOff=${linkOff} /><//>`)}</div>`;
+}
+function normNote(d) {
+ const day = DATE_RE.test(d.day || '') ? d.day : inSeoul(d.created_at || '') || today();
+ return {id: d.id, day, title: String(d.title || '').slice(0, MN_TITLE_MAX), body: String(d.body || '').slice(0, MN_MAX), by: String(d.by || ''), by_name: String(d.by_name || ''), created_at: String(d.created_at || ''), updated_at: String(d.updated_at || d.created_at || ''), updated_by: String(d.updated_by || d.by || ''), updated_by_name: String(d.updated_by_name || d.by_name || '')};
+}
+const noteOrder = (a, b) => b.day.localeCompare(a.day) || b.created_at.localeCompare(a.created_at);
+const mnStamp = n => n.updated_at || n.created_at || '';
+const mnDay = d => (d.slice(0, 4) !== today().slice(0, 4) ? d.slice(2, 4) + '.' : '') + hpDay(d);
+const mnWhen = iso => { const d = new Date(iso); if (isNaN(d)) return ''; return `${shortDate(seoulDate(d))} ${new Intl.DateTimeFormat('en-GB', {timeZone: 'Asia/Seoul', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'}).format(d)}`; };
+// 쓰던 글 임시 저장(이 기기 · 자리별 한 칸): 저장하지 않고 탭을 옮기거나 새로 고쳐도 이어 쓴다. id '' = 새 기록, 아니면 고치던 기록.
+const mnDraftKey = seat => 'ps.mnDraft.' + (seat || 'x');
+function mnLoadDraft(seat) { try { const d = JSON.parse(localStorage.getItem(mnDraftKey(seat)) || 'null'); return d && typeof d === 'object' && typeof d.body === 'string' ? {id: String(d.id || ''), day: DATE_RE.test(d.day || '') ? d.day : today(), title: String(d.title || '').slice(0, MN_TITLE_MAX), body: d.body.slice(0, MN_MAX)} : null; } catch { return null; } }
+function mnStoreDraft(seat, d) { try { localStorage.setItem(mnDraftKey(seat), JSON.stringify({id: d.id, day: d.day, title: d.title, body: d.body, at: nowIso()})); } catch {} }
+function mnDropDraft(seat, id) { try { const d = mnLoadDraft(seat); if (d && d.id === id) localStorage.removeItem(mnDraftKey(seat)); } catch {} }
+function mnOpenDraft(seat, note) {
+ const base = note ? {id: note.id, day: note.day, title: note.title, body: note.body} : {id: '', day: today(), title: '', body: ''};
+ const d = mnLoadDraft(seat);
+ if (d && d.id === base.id && (d.body.trim() || d.title.trim()) && (d.body !== base.body || d.title !== base.title || (note && d.day !== base.day))) return {...d, base, restored: true};
+ return {...base, base, restored: false};
+}
+// 글 상자 도우미: 선택한 곳을 text로 바꾼다(되돌리기 Ctrl+Z가 살아 있게 execCommand 먼저, 안 되면 직접 바꾸고 input을 알린다).
+function mnInsert(el, text) {
+ let ok = false; try { ok = text === '' ? document.execCommand('delete') : document.execCommand('insertText', false, text); } catch {}
+ if (!ok) { el.setRangeText(text, el.selectionStart, el.selectionEnd, 'end'); el.dispatchEvent(new Event('input', {bubbles: true})); }
+}
+// Tab = 고른 줄 들여쓰기, Shift+Tab = 내어쓰기. 바뀐 게 없으면 false(이때 Shift+Tab은 원래대로 앞 칸으로 간다).
+function mnIndentSel(el, out) {
+ const v = el.value, s = el.selectionStart, e = el.selectionEnd;
+ const ls = v.lastIndexOf('\n', s - 1) + 1; let le = v.indexOf('\n', e > s && v[e - 1] === '\n' ? e - 1 : e); if (le < 0) le = v.length;
+ const lines = v.slice(ls, le).split('\n'), next = lines.map(l => out ? l.replace(/^(?:\t| {1,4})/, '') : (l.trim() || lines.length === 1 ? '\t' + l : l));
+ const text = next.join('\n'); if (text === lines.join('\n')) return false;
+ const d0 = next[0].length - lines[0].length, dAll = text.length - (le - ls);
+ el.setSelectionRange(ls, le); mnInsert(el, text);
+ const ns = Math.max(ls, s + d0); el.setSelectionRange(ns, s === e ? ns : Math.max(ns, e + dAll));
+ return true;
+}
+// Enter 뒤(줄이 바뀐 직후): 윗줄의 들여쓰기 · 글머리(- · -> · 1.)를 이어 준다. 내용 없는 글머리에서 Enter면 한 단계 내어 쓰거나 글머리를 지운다.
+// 키가 아니라 줄 바뀜 입력(insertLineBreak)을 보고 한다 — 한글은 글자를 조합하던 중에 Enter를 치는 일이 많아 키 이벤트로는 놓친다.
+function mnContinue(el) {
+ const v = el.value, p = el.selectionStart; if (p !== el.selectionEnd || p < 1 || v[p - 1] !== '\n') return;
+ const ls = v.lastIndexOf('\n', p - 2) + 1, prev = v.slice(ls, p - 1);
+ const m = prev.match(/^([ \t\u3000]*)(?:(-{1,2}>|[—–]>|=>|[→⇒➜➔➡▶▷]|[-–•∙◦▪▫‣·○●◎■□◆◇*ㅇ]|[ㄴ└↳]|\d{1,2}[.)])(?:[ \t]+|$))?/);
+ const ind = m ? m[1] : '', mk = m && m[2] ? m[2] : '';
+ if (!ind && !mk) return;
+ if (mk && !prev.slice(m[0].length).trim()) { el.setSelectionRange(ls, p); mnInsert(el, ind ? ind.replace(/(?:\t| {1,4})$/, '') + mk + ' ' : ''); return; }
+ const num = mk.match(/^(\d{1,2})([.)])$/);
+ mnInsert(el, ind + (mk ? (num ? `${Number(num[1]) + 1}${num[2]}` : mk) + ' ' : ''));
+}
+const MN_PLACEHOLDER = '메모하던 그대로 적거나 붙여 넣으세요.\n\n- 프로젝트 이름\n    - 진행 상황 (Tab으로 들여쓰기)\n    - 회신 필요\n\n이후 순서\n- 다음에 할 것\n\n——\n\n이름\n-> 할 일';
+function MnEditor({draft, onChange, onSave, onCancel, busy, seat, tasks}) {
+ const ta = useRef(null), live = useRef(draft), closed = useRef(false);
+ live.current = draft;
+ const base = draft.base, dirty = draft.body !== base.body || draft.title !== base.title || draft.day !== base.day;
+ const set = p => onChange({...live.current, ...p});
+ const keep = () => { if (closed.current) return; const d = live.current, b = d.base; if (d.body !== b.body || d.title !== b.title || d.day !== b.day) mnStoreDraft(seat, d); else mnDropDraft(seat, d.id); };
+ useEffect(() => { const h = setTimeout(keep, 400); return () => clearTimeout(h); }, [draft.body, draft.title, draft.day]);
+ useEffect(() => () => keep(), []);
+ // 미리 보기는 글을 멈춘 0.12초 뒤에 다시 그린다(긴 글에서도 타자가 밀리지 않게).
+ const [pv, setPv] = useState(draft.body);
+ useEffect(() => { const h = setTimeout(() => setPv(draft.body), 120); return () => clearTimeout(h); }, [draft.body]);
+ useEffect(() => { if (ta.current && !draft.body) ta.current.focus(); }, []);
+ const clean = s => String(s || '').replace(/\r\n?/g, '\n').replace(/[ \t\u3000]+$/gm, '').replace(/^\n+|\n+$/g, '');
+ async function submit() {
+  const body = clean(draft.body).slice(0, MN_MAX); if (!body.trim() || busy) return;
+  if (!DATE_RE.test(draft.day || '')) { toast.error('날짜를 확인해 주세요.'); return; }
+  closed.current = true;
+  try { await onSave({id: draft.id, day: draft.day, title: draft.title.trim().slice(0, MN_TITLE_MAX), body}); } catch { closed.current = false; }
+ }
+ const cancel = () => { if (dirty && !confirm('쓰던 내용을 버릴까요?')) return; closed.current = true; onCancel(dirty); };
+ const reset = () => { mnDropDraft(seat, draft.id); onChange({...base, base, restored: false}); };
+ const onKey = e => {
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); submit(); return; }
+  if (e.key !== 'Tab' || e.ctrlKey || e.metaKey || e.altKey) return;
+  const el = e.target, out = e.shiftKey;
+  // 한글 조합 중의 Tab: 칸이 넘어가지 않게 막고, 조합이 끝난 바로 뒤에 들여쓴다.
+  if (e.isComposing || e.keyCode === 229) { e.preventDefault(); setTimeout(() => { if (el.isConnected) mnIndentSel(el, out); }, 30); return; }
+  if (mnIndentSel(el, out) || !out) e.preventDefault();
+ };
+ const onInput = e => { if (e.inputType === 'insertLineBreak' || e.inputType === 'insertParagraph' || (e.inputType === 'insertText' && e.data === '\n')) mnContinue(e.target); set({body: e.target.value}); };
+ return html`<div class="mn-edit">
+  <div class="mn-edit-top"><input type="date" aria-label="미팅 날짜" value=${draft.day} max="2099-12-31" onInput=${e => set({day: e.target.value})} /><input type="text" aria-label="제목" maxLength=${MN_TITLE_MAX} placeholder="제목 (선택) · 예: 주간 디자인 미팅" value=${draft.title} onInput=${e => set({title: e.target.value})} /></div>
+  ${draft.restored && html`<p class="mn-note">${I('History', 13)}<span>저장하지 않고 닫았던 글을 이어서 불러왔어요.</span><button type="button" class="text-button" onClick=${reset}>${draft.id ? '저장된 글로 되돌리기' : '비우고 새로 쓰기'}</button></p>`}
+  <div class="mn-edit-cols">
+   <div class="mn-col"><span class="mn-col-t">적기</span><textarea ref=${ta} aria-label="미팅 기록 내용" maxLength=${MN_MAX} spellcheck=${false} placeholder=${MN_PLACEHOLDER} value=${draft.body} onInput=${onInput} onKeyDown=${onKey}></textarea></div>
+   <div class="mn-col"><span class="mn-col-t">이렇게 보여요</span><div class="mn-pv">${pv.trim() ? html`<${MnBody} body=${pv} tasks=${tasks} linkOff=${true} />` : html`<p class="mn-pv-empty">적는 대로 여기에 정리돼요.</p>`}</div></div>
+  </div>
+  <div class="mn-edit-foot"><p class="mn-hint"><span><code>- 항목</code></span><span><code>Tab</code> 들여쓰면 아래 항목</span><span><code>-> 할 일</code></span><span><code>——</code> 구분선</span><span><code>[태그]</code></span></p>${draft.body.length > MN_MAX * 0.8 && html`<span class=${cx('mn-count', draft.body.length >= MN_MAX && 'full')}>${draft.body.length.toLocaleString()} / ${MN_MAX.toLocaleString()}자</span>`}<div class="mn-edit-btns"><button type="button" class="secondary-button" onClick=${cancel}>취소</button><button type="button" class="primary-button" disabled=${!draft.body.trim() || busy} onClick=${submit}>${draft.id ? '고친 내용 저장' : '저장'}</button></div></div>
+ </div>`;
+}
+// 미팅 기록 탭 본문. kit = {list(날짜 최신순), err, onSave(d) → id, onDelete(n) → bool}. edit/onEdit = 쓰는 중인 글(탭을 옮겨도 남게 업무 리스트 카드가 들고 있다).
+// 고치기 · 지우기는 쓴 사람과 이현성만. fresh(n) = 내가 마지막으로 본 뒤 다른 사람이 쓰거나 고친 기록.
+function TeamNotes({kit, tasks, onOpen, me, isAdmin, busy, edit, onEdit, fresh}) {
+ const list = kit.list, seat = me ? me.id : '';
+ const [selId, setSelId] = useState(''), [raw, setRaw] = useState(false), [all, setAll] = useState(false), [viewed, setViewed] = useState({});
+ const cur = list.find(n => n.id === selId) || list[0] || null, curId = cur ? cur.id : '';
+ // 칩의 점은 이번에 열어 본 기록에서는 지운다(탭의 점은 탭을 여는 순간 사라진다).
+ useEffect(() => { if (curId && !edit) setViewed(v => v[curId] ? v : {...v, [curId]: true}); }, [curId, !!edit]);
+ const mine = n => !!n && (isAdmin || (!!seat && n.by === seat));
+ async function save(d) { const id = await kit.onSave(d); mnDropDraft(seat, d.id); onEdit(null); setRaw(false); setSelId(id || d.id); }
+ const cancel = dirty => { if (dirty) mnDropDraft(seat, edit.id); onEdit(null); };
+ async function remove(n) { if (await kit.onDelete(n)) setSelId(''); }
+ async function copy(n) { try { await navigator.clipboard.writeText(n.body); toast.success('미팅 기록 원문을 복사했어요.'); } catch { setRaw(true); toast.error('복사하지 못했어요. 원문에서 직접 복사해 주세요.'); } }
+ if (edit) return html`<div class="mn-pane" role="tabpanel" aria-label="미팅 기록"><${MnEditor} key=${edit.id || 'new'} draft=${edit} onChange=${onEdit} onSave=${save} onCancel=${cancel} busy=${busy} seat=${seat} tasks=${tasks} /></div>`;
+ if (kit.err) return html`<div class="mn-pane" role="tabpanel" aria-label="미팅 기록"><p class="tb-none pad">미팅 기록을 불러오지 못했어요.${kit.err === 'rules' ? ' Firebase 규칙에서 이 계정이 C 보드 문서를 읽을 수 있는지 확인해 주세요.' : ' 잠시 뒤 새로 고쳐 주세요.'}</p></div>`;
+ if (!cur) return html`<div class="mn-pane" role="tabpanel" aria-label="미팅 기록"><div class="mn-empty">${I('NotebookPen', 24)}<strong>아직 미팅 기록이 없어요</strong><p>미팅 때 메모하던 그대로 적거나 붙여 넣으면 프로젝트별 · 사람별로 정리해서 보여 줘요.</p><button type="button" class="tb-import-btn" onClick=${() => onEdit(mnOpenDraft(seat, null))}>${I('Plus', 15)}미팅 기록 쓰기</button></div></div>`;
+ // 날짜 칩은 최신 8개(좁은 화면 4개)까지, 나머지는 '이전 기록'으로 펼친다.
+ const cap = typeof matchMedia === 'function' && matchMedia('(max-width:640px)').matches ? 4 : MN_STRIP;
+ const shown = all || list.length <= cap + 1 ? list : list.slice(0, cap), edited = cur.updated_at && cur.created_at && Date.parse(cur.updated_at) - Date.parse(cur.created_at) > 60000;
+ return html`<div class="mn-pane" role="tabpanel" aria-label="미팅 기록">
+  ${list.length > 1 && html`<div class="mn-strip" role="group" aria-label="미팅 기록 고르기">${shown.map(n => html`<button type="button" key=${n.id} class=${cx('mn-chip', n.id === cur.id && 'on')} aria-pressed=${n.id === cur.id} onClick=${() => { setSelId(n.id); setRaw(false); }}><b>${mnDay(n.day)}</b>${n.title && html`<span>${n.title}</span>`}${fresh && fresh(n) && !viewed[n.id] && n.id !== cur.id && html`<i class="mn-new" title="새로 올라온 기록"></i>`}</button>`)}${shown.length < list.length && html`<button type="button" class="mn-chip more" onClick=${() => setAll(true)}>이전 기록 ${list.length - shown.length}개</button>`}</div>`}
+  <article class="mn-doc">
+   <header class="mn-doc-h"><div class="mn-doc-t"><h3><strong>${mnDay(cur.day)}</strong>${cur.day === today() && html`<em>오늘</em>`}${cur.title && html`<span>${cur.title}</span>`}</h3><small>${cur.by_name || '알 수 없음'} · ${mnWhen(cur.created_at)} 작성${edited ? ` · ${mnWhen(cur.updated_at)} ${cur.updated_by_name && cur.updated_by_name !== cur.by_name ? cur.updated_by_name + ' ' : ''}수정` : ''}</small></div>
+    <div class="mn-doc-act"><button type="button" class=${cx('tb-abtn', raw && 'on')} aria-pressed=${raw} title="적은 그대로 보기" onClick=${() => setRaw(v => !v)}>원문</button><button type="button" class="tb-abtn" onClick=${() => copy(cur)}>${I('Copy', 13)}복사</button>${mine(cur) && html`<${Fragment}><button type="button" class="tb-abtn" disabled=${busy} onClick=${() => onEdit(mnOpenDraft(seat, cur))}>${I('Pencil', 13)}고치기</button><button type="button" class="tb-abtn del" disabled=${busy} onClick=${() => remove(cur)}>${I('Trash2', 13)}지우기</button><//>`}</div>
+   </header>
+   ${raw ? html`<pre class="mn-raw">${cur.body}</pre>` : html`<${MnBody} body=${cur.body} tasks=${tasks} onOpen=${onOpen} />`}
+  </article>
+ </div>`;
 }
 
 // 타임라인(간트): 시작일~마감을 막대로 그린다. 막대 안 채움은 진행률만큼 온 날까지라서, 채움 끝이 오늘 선보다 왼쪽이면 늦어지는 중.
