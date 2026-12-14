@@ -830,7 +830,7 @@ function mnSeat(title) {
  return '';
 }
 // 맨 위 묶음을 보여 줄 모양으로 나눈다: cards(프로젝트 카드) · people(사람별 할 일) · steps(순서) · head(큰 제목 + 그 아래 묶음) · list(낱줄) · text(문장).
-// hasSeat = 이 기록에 팀 사람 묶음이 있음 → 같은 모양(글머리 없는 짧은 제목 + -> 줄만)의 다른 이름('연주')도 사람으로 본다.
+// hasSeat = 이 기록에 팀 사람 묶음이 있음 → 같은 모양(글머리 없는 짧은 제목 + -> 줄만)의 다른 이름(보드에 없는 사람)도 사람으로 본다.
 const MN_ORDER_RE = /순서|우선\s?순위|순위|로드맵|단계|스텝|step/i;
 function mnBlocks(roots, hasSeat) {
  const out = [];
